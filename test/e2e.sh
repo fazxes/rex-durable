@@ -6,7 +6,7 @@
 #   REX=/path/to/rex test/e2e.sh
 #
 # It runs its own Rex server on its own socket and state folder, with fake
-# fx, Claude Code, Codex, and pi chats that keep their files in a throwaway home
+# fx, Claude Code, Codex, pi and Rovo chats that keep their files in a throwaway home
 # folder. It never connects to your own Rex server or touches your real chats,
 # and it stops only the server it started, by its process ID.
 set -euo pipefail
@@ -95,10 +95,11 @@ has_line() { printf '%s\n' "$listing" | grep -E -q -- "$1"; }
 # The block ID of a tab in a listing: block LISTING SESSION WINDOW.PANE
 block() { printf '%s\n' "$1" | awk -v s="$2" -v tab="$3" '$1 == s && $2 == tab { print $NF }'; }
 
-for app in fx claude codex pi; do
+for app in fx claude codex pi rovo; do
   cc -O0 -o "$T/bin/$app" -DAPP="\"$app\"" -DFAKE_HOME="\"$H\"" "$here/test/fake.c"
 done
 CODEX_ID=11111111-2222-4333-8444-555555555555
+ROVO_ID=44444444-5555-4666-8777-888888888888
 
 echo "0. Unit tests"
 start_server
@@ -117,6 +118,7 @@ expect "new claude chat from its newest session file" has_line '^work 2\.1 chat 
 expect "another program and its command" has_line '^work 3\.1 program - sleep 4242 '
 expect "a plain shell" has_line '^work 4\.1 shell '
 expect "a second session" has_line '^side 1\.1 chat fx FXB '
+expect "rovo chat by its explicit ID" has_line "^work 6\.1 chat rovo $ROVO_ID "
 before=$listing
 CLAUDE_ID=$(printf '%s\n' "$listing" | awk '$2 == "2.1" { print $5 }')
 
@@ -143,6 +145,7 @@ D mode=save
 listing=$(show)
 expect "fx chat reopened in the same tab" has_line "^work 1\.1 chat fx FXA $(block "$before" work 1.1)\$"
 expect "codex chat reopened on its conversation" has_line "^work 1\.2 chat codex $CODEX_ID "
+expect "rovo restarted with the canonical command" test "$(running "$T/bin/rovo run --restore $ROVO_ID")" = 1
 expect "claude chat reopened on its conversation" has_line "^work 2\.1 chat claude $CLAUDE_ID "
 expect "a busy tab was waited for" grep -q 'trying again' "$T/startup.log"
 expect "second session's chat reopened once its tab was free" has_line '^side 1\.1 chat fx FXB '
@@ -171,6 +174,7 @@ D mode=save
 listing=$(show)
 expect "work session rebuilt with its chats" has_line '^work 1\.1 chat fx FXA '
 expect "split rebuilt" has_line "^work 1\.2 chat codex $CODEX_ID "
+expect "rovo rebuilt with its ID" has_line "^work 6\.1 chat rovo $ROVO_ID "
 expect "side session rebuilt" has_line '^side 1\.1 chat fx FXB '
 expect "still only the outside FXC" test "$(running "$T/bin/fx --resume FXC")" = 1
 kill "$outside_pid" 2>/dev/null || true
@@ -239,6 +243,7 @@ listing=$(show)
 expect "repair brings back the fx chat" has_line '^work 1\.1 chat fx FXA '
 expect "repair brings back the codex split" has_line "^work 1\.2 chat codex $CODEX_ID "
 expect "repair brings back the claude chat" has_line "^work 2\.1 chat claude $CLAUDE_ID "
+expect "repair brings back the rovo chat" has_line "^work 6\.1 chat rovo $ROVO_ID "
 expect "repair brings back every pane" test "$(printf '%s\n' "$listing" | grep -c '^work ')" = "$before_panes"
 expect "repair opens each chat once" test "$(running "$T/bin/fx --resume FXA")" = 1
 expect "the subagent's chat was not touched" test "$(running "$T/bin/fx --resume FXP --child SUBC1")" = 1
@@ -362,6 +367,21 @@ expect "restart: first chat reopened on its conversation" grep -q "claude --resu
 expect "restart: second chat reopened on its conversation" grep -q "claude --resume $B_ID (run)" "$T/startup-pair.log"
 expect "restart: switched chat reopened on the new session" grep -q "claude --resume $NEW_ID (run)" "$T/startup-pair.log"
 expect "one copy of each of them" test "$(running "$T/bin/claude --resume $A_ID")$(running "$T/bin/claude --resume $B_ID")$(running "$T/bin/claude --resume $NEW_ID")" = 111
+
+echo "13. Repair leaves a Rovo restore at the prompt next to an unknown Rovo session"
+D mode=checkpoint name=rovo-before-close >/dev/null
+rovo_window=$(R window ls -s work --json | jq -r '.windows[5].window_id')
+R do -s work -e "rex.call('session.close_window', { session_id = '$work_id', window_id = '$rovo_window' }) return 'ok'" >/dev/null
+type_in "$(new_tab "$T/my proj")" "'$T/bin/rovo' run"
+sleep 2
+expect "the original rovo stopped" test "$(running "$T/bin/rovo run --restore $ROVO_ID")" = 0
+expect "a rovo with no ID is running" test "$(running "$T/bin/rovo run")" = 1
+D mode=repair from=rovo-before-close >"$T/repair-rovo.log"
+sleep 2
+expect "repair didn't launch another rovo" test "$(running "$T/bin/rovo run --restore $ROVO_ID")" = 0
+rovo_tab=$(R window ls -s work --json | jq -r '.windows[5].focused_block_id')
+expect "rovo restore waits at the prompt" \
+  sh -c "'$REX' --autostart=false -S '$SOCK' capture --trim -s work -b '$rovo_tab' | tr -d '\n' | grep -q 'rovo run --restore $ROVO_ID'"
 
 echo
 echo "$passed passed, $failed failed"

@@ -1,17 +1,18 @@
 /*
- * A stand-in for fx, Claude Code, or Codex in the end-to-end test. It keeps
+ * A stand-in for chat programs in the end-to-end test. It keeps
  * its conversation's file the way the real program does, then waits:
  *
  *   fx      holds FAKE_HOME/.fx/sessions/v2/<id>/lock open
  *   codex   holds FAKE_HOME/.codex/sessions/.../rollout-<time>-<id>.jsonl open
  *   claude  writes FAKE_HOME/.claude/projects/<folder>/<id>.jsonl and closes it
  *   pi      writes nothing and blanks its arguments, as pi on --session does
+ *   rovo    leaves the original arguments visible
  *
  * With --write-pid-file, claude also writes FAKE_HOME/.claude/sessions/<pid>.json
  * like Claude Code 2.1, with procStart in UTC. --switch-to <id> puts another
  * session in that file, like /clear or /resume inside the chat.
  *
- * Built by test/e2e.sh with -DAPP="fx" (or claude, codex, pi) and -DFAKE_HOME.
+ * Built by test/e2e.sh with -DAPP="fx" (or claude, codex, pi, rovo) and -DFAKE_HOME.
  */
 #include <ctype.h>
 #include <fcntl.h>
@@ -48,6 +49,9 @@ int main(int argc, char **argv) {
   char id[128] = "", child[128] = "", switch_to[128] = "";
   int write_pid_file = 0;
   time_t started = time(NULL);
+  if (!strcmp(app, "rovo")) {
+    for (;;) pause();
+  }
   if (!strcmp(app, "pi")) {
     /* Like pi: a chat brought back on --session writes nothing until used,
        and its process title hides the session. */

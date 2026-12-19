@@ -10,6 +10,7 @@ Rex saves your sessions, tabs, and splits when its server stops, and restores th
 | Claude Code chat | Reopens on its conversation: `claude --resume <id>` |
 | Codex chat | Reopens on its conversation: `codex resume <id>` |
 | pi chat | Reopens on its session: `pi --session <id>` |
+| Rovo CLI launched with an explicit session ID | Reopens with `rovo run --restore <id>` |
 | Any other program | Typed at the prompt, not run. Press Enter if you want it. |
 | Plain shell | Left alone |
 
@@ -81,6 +82,7 @@ Or run **Repair Missing Tabs** from the command palette. Repair adds each missin
   - **Codex** keeps its rollout file open (`~/.codex/sessions/…/rollout-…-<id>.jsonl`), or the ID is on its command line (`codex resume <id>`).
   - **Claude Code** writes `~/.claude/sessions/<pid>.json` while it runs, with the session the chat is on now, also after `/clear` or `/resume`. rex-durable uses it when its pid and start time match the chat's process, so chats that share a folder each come back on their own conversation. Without that file, it uses the session on the command line (`--resume <id>`), or else the newest session file for that folder written since the chat started. If two such chats share a folder, it can't tell them apart, so they come back typed, not run.
   - **pi** names the session on its command line (`--session <id>`), or writes it to `~/.pi/agent/sessions/`. An idle pi writes nothing, so rex-durable remembers the command it typed on restore and binds it to the pi that starts in that tab. pi holds no lock, so while a pi whose session isn't known runs in Rex, a pi chat comes back typed, not run.
+  - **[Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta)** needs an explicit UUID on its command line, as in `rovo run --restore <id>` or `rovo run --resume <id>`. A fresh chat, a session picker, or a command with extra options or a prompt stays at the shell prompt for you to run. While a Rovo chat with an unknown session runs in Rex, other Rovo restores also wait for Enter.
 
   Saves go to `~/Library/Application Support/rex-durable/` on macOS, or `~/.local/state/rex-durable/` on Linux. It keeps the last save of each of the latest 10 servers, a copy every 10 minutes for the last 24 hours in `history/`, and the 10 newest automatic checkpoints.
 - **Restoring.** When the watcher connects to a server instance it hasn't seen, it takes the last save from the previous server. Rex restores its own sessions with the same block IDs, so each program goes back into exactly the tab it came from, by block ID first and then by session name and position. If the server starts empty, for example after `rex server stop --discard`, rex-durable creates the saved sessions itself.
@@ -88,7 +90,7 @@ Or run **Repair Missing Tabs** from the command palette. Repair adds each missin
 ## Safety
 
 - It only types into a tab that is sitting at an idle shell. A tab where something is running is left alone.
-- It never opens a chat twice: not if the chat is already running in a Rex tab, and not if another process holds its session file, such as the same chat open in another terminal.
+- It skips chats already identified in a Rex tab or whose session file another process holds open. Rovo's session ID is visible only on the command line in Rex, so check for copies in other terminals before restoring.
 - It acts once per server start. Running it again on the same server only saves.
 - Programs other than chats are typed, never run.
 - Saves older than 30 days are never restored on their own.
@@ -99,6 +101,7 @@ Or run **Repair Missing Tabs** from the command palette. Repair adds each missin
 
 - A chat that was in the middle of a reply reopens, but the reply in progress is gone, so re-ask its last step. Commands a chat had running in the background don't come back.
 - Only chats in your own home folder's profile are reopened. An fx chat run with a different `HOME`, such as a test profile, comes back typed, not run.
+- For Rovo, rex-durable only sees the ID used at launch. It can't detect a switch inside the chat. If the workspace folder is unknown or gone, the restore waits for Enter.
 - It works with the server it runs next to. For a remote Rex server, install rex-durable on that machine.
 - A sudden power cut loses at most about the last 30 seconds of changes.
 
@@ -119,7 +122,7 @@ test/e2e.sh --unit     # unit tests only
 lua5.1 test/platform.lua   # process and file helpers on Linux, without Rex
 ```
 
-The end-to-end test needs Rex and a C compiler. It runs its own Rex server on its own socket, with fake fx, Claude Code, Codex, and pi chats in a throwaway home folder. It never connects to your Rex server and never touches your real chats.
+The end-to-end test needs Rex and a C compiler. It runs its own Rex server on its own socket, with fake fx, Claude Code, Codex, pi and Rovo chats in a throwaway home folder. It never connects to your Rex server and never touches your real chats.
 
 rex-durable is not made by or affiliated with Superlogical.
 
