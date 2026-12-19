@@ -122,6 +122,21 @@ check("pi slug, : as - like pi", M.pi_slug("/Users/me/a:b"), "--Users-me-a-b--")
 check("pi --session", M.argv_session("pi", { "pi", "--session", pi_id }), pi_id)
 check("pi --session-id", M.argv_session("pi", { "pi", "--session-id", pi_id }), pi_id)
 check("pi --session wants a UUID", M.argv_session("pi", { "pi", "--session", "latest" }), nil)
+check("rovo run --restore", M.argv_session("rovo", { "rovo", "run", "--restore", uuid }), uuid)
+check("rovo run --resume", M.argv_session("rovo", { "/bin/rovo", "run", "--resume", uuid }), uuid)
+check("rovo run --restore=", M.argv_session("rovo", { "rovo", "run", "--restore=" .. uuid }), uuid)
+check("rovo normalizes UUID case", M.argv_session("rovo", { "rovo", "run", "--restore", uuid:upper() }), uuid)
+check("rovo no arguments", M.argv_session("rovo", nil), nil)
+check("rovo fresh session", M.argv_session("rovo", { "rovo", "run" }), nil)
+check("rovo picker", M.argv_session("rovo", { "rovo", "run", "--restore" }), nil)
+check("rovo empty ID", M.argv_session("rovo", { "rovo", "run", "--restore=" }), nil)
+check("rovo positional argument", M.argv_session("rovo", { "rovo", "run", "--", "--restore", uuid }), nil)
+check("rovo extra permissions", M.argv_session("rovo", { "rovo", "run", "--restore", uuid, "--yolo" }), nil)
+check("rovo wants a UUID", M.argv_session("rovo", { "rovo", "run", "--resume", "latest" }), nil)
+check("rovo config", M.argv_session("rovo", { "rovo", "config", "--restore", uuid }), nil)
+check("rovo prompt", M.argv_session("rovo", { "rovo", "run", "--restore", uuid, "continue" }), nil)
+check("rovo custom store", M.argv_session("rovo", { "rovo", "run", "--config-file", "c", "--restore", uuid }), nil)
+check("rovo conflicting IDs", M.argv_session("rovo", { "rovo", "run", "--restore", uuid, "--resume", pi_id }), nil)
 
 -- ~/.claude/sessions/<pid>.json
 check("procStart is UTC", M.parse_utc("Sun Nov 22 21:40:38 2026"), 1795383638)
@@ -179,6 +194,9 @@ check("codex resume with model",
 check("pi keeps model, drops the rest",
   cmd({ app = "pi", id = pi_id, argv = { "pi", "--model", "m1", "--verbose", "--thinking", "high" } }),
   "pi --model m1 --thinking high --session " .. pi_id)
+check("rovo restores only the saved session",
+  cmd({ app = "rovo", id = uuid, argv = { "rovo", "run", "--yolo", "--resume", pi_id, "prompt" } }),
+  "rovo run --restore " .. uuid)
 check("codex --yolo kept on resume",
   cmd({ app = "codex", id = uuid, argv = { "codex", "--yolo" } }),
   "codex resume --yolo " .. uuid)
@@ -207,6 +225,30 @@ pane = M.describe({ foreground = { pid = 90000007, name = "bash", cwd = "/w" },
                   { ps = { [90000006] = { age = 1, args = "claude --resume " .. uuid }, [90000007] = { age = 1, args = "bash -c ls" } },
                     files = {}, now = 0 })
 check("describe claude running a tool", { pane.kind, pane.app, pane.id }, { "chat", "claude", uuid })
+
+local function rovo(args, name)
+  return M.describe({ foreground = { pid = 90000008, name = name or "rovo", cwd = "/w" } },
+    { ps = { [90000008] = { args = args } }, files = {}, now = 0 })
+end
+pane = rovo("rovo run --resume=" .. uuid)
+check("describe rovo", { pane.kind, pane.app, pane.id, pane.cwd }, { "chat", "rovo", uuid, "/w" })
+pane = rovo("rovo run")
+check("never guess a rovo session", { pane.kind, pane.unknown_app }, { "program", "rovo" })
+pane = rovo("rovo config")
+check("rovo config is an ordinary program", { pane.kind, pane.unknown_app }, { "program" })
+local binary = "/generations/rovo-1.2.3-abcdef/atlassian_cli_rovodev"
+local function packaged(root)
+  return rovo(root .. binary .. " run --restore " .. uuid, "atlassian_cli_rovodev")
+end
+pane = packaged(HOME .. "/.local/share/rovo")
+check("rovo installed binary", { pane.kind, pane.app, pane.id }, { "chat", "rovo", uuid })
+check("rovo relaunches through the public CLI", cmd(pane), "rovo run --restore " .. uuid)
+check("legacy Rovo Dev", packaged(HOME .. "/.local/share/rovodev").kind, "program")
+check("another profile", packaged("/other/.local/share/rovo").kind, "program")
+check("generic binary", rovo("atlassian_cli_rovodev run --restore " .. uuid, "atlassian_cli_rovodev").kind, "program")
+pane = M.describe({ foreground = { pid = 90000008, name = "rovo" } },
+  { ps = { [90000008] = { args = "rovo run --restore " .. uuid } }, files = {}, now = 0 })
+check("rovo without a workspace", { pane.kind, pane.unknown_app }, { "program", "rovo" })
 
 -- Blank sessions
 local function shell_session(cwd)
@@ -293,6 +335,24 @@ for _, w in ipairs((M.plan_reopen(pi_saved, pi_live, { unknown_pi = true }, opts
 end
 check("pi typed, not run, next to a pi of unknown session", pi_writes,
   { "p1=pi --session " .. pi_id, "p2=fx --resume F\n" })
+local rovo_saved = { sessions = { { session_id = "s1", label = "work", windows = {
+  { layout = leaf({ block_id = "p1", kind = "chat", app = "rovo", id = uuid, argv = { "rovo" }, cwd = "/w" }) },
+} } } }
+local rovo_cmd = "rovo run --restore " .. uuid
+check("rovo chat in summary", M.summary(rovo_saved), "1 sessions, 1 tabs, 1 chats (1 rovo), 0 other programs")
+check("rovo runs with its ID", M.plan_reopen(rovo_saved, pi_live, {}, opts)[1].data, rovo_cmd .. "\n")
+check("rovo already open", #M.plan_reopen(rovo_saved, pi_live, { ["rovo:" .. uuid] = true }, opts), 0)
+check("rovo only typed beside an unknown rovo", M.plan_reopen(rovo_saved, pi_live, { unknown_rovo = true }, opts)[1].data,
+  rovo_cmd)
+check("rovo only typed if its folder disappeared",
+  M.plan_reopen(rovo_saved, pi_live, {}, { dir_exists = function() return false end })[1].data, rovo_cmd)
+local other_id = "bbbbbbbb-5555-4666-8777-888888888888"
+rovo_saved.sessions[1].windows[2] = {
+  layout = leaf({ block_id = "p2", kind = "chat", app = "rovo", id = other_id, argv = { "rovo" }, cwd = "/w" }),
+}
+local pair = M.plan_reopen(rovo_saved, pi_live, {}, opts)
+check("two rovo chats in one folder", { pair[1].block_id, pair[1].data, pair[2].block_id, pair[2].data },
+  { "p1", rovo_cmd .. "\n", "p2", "rovo run --restore " .. other_id .. "\n" })
 rex.exec = real_exec
 
 print(string.format("%d passed, %d failed", passed, failed))

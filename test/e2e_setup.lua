@@ -19,6 +19,7 @@ assert(rex.call("session.create", { label = "work", initial_windows = {
   { layout = tab("sleep 4242") },          -- another program
   { layout = tab(nil) },                   -- a plain shell
   { layout = tab(q(bin .. "/fx") .. " --resume FXC") },
+  { layout = tab(q(bin .. "/rovo") .. " run --resume 44444444-5555-4666-8777-888888888888") },
 } }))
 assert(rex.call("session.create", { label = "side", initial_windows = {
   { layout = tab(q(bin .. "/fx") .. " --resume FXB") },

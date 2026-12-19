@@ -7,7 +7,7 @@ them back when it starts again. The programs that were running in them don't
 come back: every tab returns as an empty shell. rex-durable remembers what was
 running in each tab and puts it back after a restart:
 
-  * fx, Claude Code, Codex, and pi chats reopen on their own conversation.
+  * fx, Claude Code, Codex, pi and explicitly restored Rovo CLI chats reopen.
   * Any other program is typed at the prompt but not run. You press Enter.
   * Plain shells are left alone.
 
@@ -76,6 +76,7 @@ M.CHATS = {
     values = { ["--model"] = true, ["--provider"] = true, ["--thinking"] = true },
     switches = {},
   },
+  rovo = { values = {}, switches = {} },
 }
 
 local UUID = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
@@ -335,7 +336,7 @@ local function is_shell(p)
 end
 
 ---------------------------------------------------------------------------
--- Chats: which conversation a running fx, Claude Code, Codex, or pi is on
+-- Chats: which conversation each program is on
 
 local function under(path, dir)
   return path:sub(1, #dir) == dir and path:sub(#dir + 1) or nil
@@ -458,10 +459,29 @@ function M.claude_pid_session(pid, started, home, reader)
   return id
 end
 
--- A session ID given on the command line: `codex resume <id>`,
--- `claude --resume <id>`, `claude --session-id <id>` or `pi --session <id>`.
+-- The standalone Rovo launcher can exec a versioned binary. Rovo Dev also
+-- uses that binary name, so only accept it in Rovo's own install folder.
+local function is_rovo(exe)
+  if basename(exe) == "rovo" then return true end
+  local path = under(exe or "", HOME .. "/.local/share/rovo/generations/")
+  return path and path:match("^rovo%-[%w_.%-]+/atlassian_cli_rovodev$")
+end
+
+-- A session ID given on the command line.
 function M.argv_session(app, argv)
   argv = list(argv)
+  -- Only an explicit interactive restore. A bare --restore can select a
+  -- different session, and a trailing prompt makes this a one-shot command.
+  if app == "rovo" then
+    if not is_rovo(argv[1]) or argv[2] ~= "run" then return nil end
+    local flag, id = argv[3], argv[4]
+    if #argv == 3 then flag, id = argv[3]:match("^(%-%-%a+)=(.+)$")
+    elseif #argv ~= 4 then return nil end
+    if (flag == "--restore" or flag == "--resume") and id and id:match("^" .. UUID .. "$") then
+      return id:lower()
+    end
+    return nil
+  end
   for i = 1, #argv - 1 do
     local a, b = argv[i], argv[i + 1]
     local wanted = (app == "codex" and a == "resume")
@@ -499,6 +519,18 @@ local function chat_in(p, info)
   local name = p.name or argv[1]
   local id, store = M.fx_session(files)
   if id then return { kind = "chat", app = "fx", id = id, store = store, argv = argv } end
+  if is_rovo(argv[1]) or basename(name) == "rovo" then
+    local session = M.argv_session("rovo", argv)
+    -- Rovo starts in its workspace. Don't substitute the shell's folder or
+    -- HOME when Rex couldn't read the launch folder.
+    if session and p.cwd and p.cwd ~= "" then
+      return { kind = "chat", app = "rovo", id = session, argv = argv }
+    end
+    -- Never infer a Rovo session from the folder or a previous restore.
+    if not argv[2] or argv[2] == "run" or argv[2]:sub(1, 1) == "-" then
+      return { kind = "program", unknown_app = "rovo", argv = argv }
+    end
+  end
   for _, app in ipairs({ "claude", "codex", "pi" }) do
     if M.is_app(app, name, argv) then
       local found, file
@@ -774,7 +806,7 @@ function M.summary(snap)
     end
   end
   local parts = {}
-  for _, app in ipairs({ "fx", "claude", "codex", "pi" }) do
+  for _, app in ipairs({ "fx", "claude", "codex", "pi", "rovo" }) do
     if apps[app] then parts[#parts + 1] = apps[app] .. " " .. app end
   end
   local text = string.format("%d sessions, %d tabs, %d chats", sessions, tabs, chats)
@@ -922,17 +954,22 @@ function M.resume_argv(pane, accepts)
     argv[#argv + 1] = "--resume"
   elseif pane.app == "pi" then
     argv[#argv + 1] = "--session"
+  elseif pane.app == "rovo" then
+    argv[#argv + 1] = "run"
+    argv[#argv + 1] = "--restore"
   end
   argv[#argv + 1] = pane.id
   return argv
 end
 
--- pi keeps no lock, so a pi whose session isn't known may be this very chat:
--- then the chat is typed, not run, and two pi never write one session.
-local function command_for(pane, open)
+-- Without a known lock, another instance with an unknown session could
+-- already be on this chat. Leave the command at the prompt in that case.
+local function command_for(pane, open, exists)
   if pane.kind == "chat" then
     local command = M.join(M.resume_argv(pane))
-    if pane.app == "pi" and open.unknown_pi then return command end
+    if open["unknown_" .. pane.app] then return command end
+    -- Rovo uses its launch folder as the workspace.
+    if pane.app == "rovo" and (not pane.cwd or not (exists or dir_exists)(pane.cwd)) then return command end
     return command .. "\n"
   end
   if pane.kind == "program" and #list(pane.argv) > 0 then return M.join(pane.argv) end
@@ -945,7 +982,7 @@ local function open_chats(saved, live)
     for _, w in ipairs(list(s.windows)) do
       for _, p in ipairs(M.panes(w.layout)) do
         if p.kind == "chat" then open[p.app .. ":" .. p.id] = true end
-        if p.unknown_app == "pi" then open.unknown_pi = true end
+        if p.unknown_app == "pi" or p.unknown_app == "rovo" then open["unknown_" .. p.unknown_app] = true end
       end
     end
   end
@@ -1012,7 +1049,7 @@ function M.plan_reopen(saved, live, open, opts)
       for pi, p in ipairs(want) do
         local where = string.format("%s tab %d", s.label or "session", wi)
         if #want > 1 then where = where .. string.format(" pane %d", pi) end
-        local command = command_for(p, open)
+        local command = command_for(p, open, opts.dir_exists)
         if command and (p.kind == "chat" or opts.programs ~= false) then
           local hit = by_block[p.block_id]
           local have, session_id = hit and hit.pane, hit and hit.session.session_id
